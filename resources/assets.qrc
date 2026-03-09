@@ -1,0 +1,36 @@
+﻿<!DOCTYPE RCC><RCC version="1.0">
+<qresource prefix="/">
+    <!-- Navigation icons -->
+    <file>icons/back.svg</file>
+    <file>icons/forward.svg</file>
+    <file>icons/complete.svg</file>
+    <file>icons/home.svg</file>
+    <file>icons/exit.svg</file>
+    <file>icons/refresh.svg</file>
+
+    <!-- Media icons -->
+    <file>icons/play.svg</file>
+    <file>icons/pause.svg</file>
+    <file>icons/unmuted.svg</file>
+    <file>icons/muted.svg</file>
+
+    <!-- Status icons -->
+    <file>icons/progress.svg</file>
+    <file>icons/connected.svg</file>
+    <file>icons/disconnected.svg</file>
+    <file>icons/not-started.svg</file>
+
+    <!-- Action icons -->
+    <file>icons/bookmark.svg</file>
+    <file>icons/note.svg</file>
+
+    <!-- Logo and branding -->
+    <file>icons/logo.svg</file>
+    <file>icons/program.svg</file>
+    <file>icons/course.svg</file>
+
+    <!-- Styles and images -->
+    <file>styles/dark-theme.qss</file>
+    <file>images/placeholder.jpg</file>
+</qresource>
+</RCC>
