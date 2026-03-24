@@ -2,6 +2,7 @@
 #include "core/DatabaseManager.h"
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QCoreApplication>
 
 LearningRepository::LearningRepository(QObject* parent)
     : QObject(parent)
@@ -25,20 +26,21 @@ LessonProgress LearningRepository::getLessonProgress(int studentId, int lessonId
         LIMIT 1
     )";
 
-    QSqlQuery result = DatabaseManager::instance().executeQuery(query, {studentId, lessonId});
+    auto results = DatabaseManager::instance().executeQuery(query, {studentId, lessonId});
 
-    if (result.next()) {
+    if (!results.isEmpty()) {
+        const auto& row = results.first();
         LessonProgress progress;
-        progress.progressId = result.value("progress_id").toInt();
-        progress.courseEnrollmentId = result.value("course_enrollment_id").toInt();
-        progress.lessonId = result.value("lesson_id").toInt();
-        progress.status = result.value("status").toString();
-        progress.timeSpentSeconds = result.value("time_spent_seconds").toInt();
-        progress.startedAt = result.value("started_at").toDateTime();
-        progress.completedAt = result.value("completed_at").toDateTime();
-        progress.lastAccessedAt = result.value("last_accessed_at").toDateTime();
-        progress.createdAt = result.value("created_at").toDateTime();
-        progress.updatedAt = result.value("updated_at").toDateTime();
+        progress.progressId = row["progress_id"].toInt();
+        progress.courseEnrollmentId = row["course_enrollment_id"].toInt();
+        progress.lessonId = row["lesson_id"].toInt();
+        progress.status = row["status"].toString();
+        progress.timeSpentSeconds = row["time_spent_seconds"].toInt();
+        progress.startedAt = row["started_at"].toDateTime();
+        progress.completedAt = row["completed_at"].toDateTime();
+        progress.lastAccessedAt = row["last_accessed_at"].toDateTime();
+        progress.createdAt = row["created_at"].toDateTime();
+        progress.updatedAt = row["updated_at"].toDateTime();
         return progress;
     }
 
@@ -58,20 +60,20 @@ QVector<LessonProgress> LearningRepository::getCourseProgress(int studentId, int
         ORDER BY l."order"
     )";
 
-    QSqlQuery result = DatabaseManager::instance().executeQuery(query, {studentId, courseId});
+    auto results = DatabaseManager::instance().executeQuery(query, {studentId, courseId});
 
-    while (result.next()) {
+    for (const auto& row : results) {
         LessonProgress progress;
-        progress.progressId = result.value("progress_id").toInt();
-        progress.courseEnrollmentId = result.value("course_enrollment_id").toInt();
-        progress.lessonId = result.value("lesson_id").toInt();
-        progress.status = result.value("status").toString();
-        progress.timeSpentSeconds = result.value("time_spent_seconds").toInt();
-        progress.startedAt = result.value("started_at").toDateTime();
-        progress.completedAt = result.value("completed_at").toDateTime();
-        progress.lastAccessedAt = result.value("last_accessed_at").toDateTime();
-        progress.createdAt = result.value("created_at").toDateTime();
-        progress.updatedAt = result.value("updated_at").toDateTime();
+        progress.progressId = row["progress_id"].toInt();
+        progress.courseEnrollmentId = row["course_enrollment_id"].toInt();
+        progress.lessonId = row["lesson_id"].toInt();
+        progress.status = row["status"].toString();
+        progress.timeSpentSeconds = row["time_spent_seconds"].toInt();
+        progress.startedAt = row["started_at"].toDateTime();
+        progress.completedAt = row["completed_at"].toDateTime();
+        progress.lastAccessedAt = row["last_accessed_at"].toDateTime();
+        progress.createdAt = row["created_at"].toDateTime();
+        progress.updatedAt = row["updated_at"].toDateTime();
 
         progressList.append(progress);
     }
@@ -108,6 +110,11 @@ void LearningRepository::updateLessonProgress(const LessonProgress& progress)
 
 void LearningRepository::saveLessonProgressAsync(const LessonProgress& progress, std::function<void(bool)> callback)
 {
+    if (QCoreApplication::closingDown()) {
+        if (callback) callback(false);
+        return;
+    }
+
     QString query = R"(
         INSERT INTO learning.lessonprogress
         (course_enrollment_id, lesson_id, status, time_spent_seconds,
@@ -122,6 +129,7 @@ void LearningRepository::saveLessonProgressAsync(const LessonProgress& progress,
             updated_at = NOW()
     )";
 
+    auto callbackCopy = callback;
     DatabaseManager::instance().executeAsync(query, {
                                                         progress.courseEnrollmentId,
                                                         progress.lessonId,
@@ -130,9 +138,9 @@ void LearningRepository::saveLessonProgressAsync(const LessonProgress& progress,
                                                         progress.startedAt,
                                                         progress.completedAt,
                                                         progress.lastAccessedAt
-                                                    }, [callback](QSqlQuery& result) {
-                                                 if (callback) {
-                                                     callback(result.lastError().type() == QSqlError::NoError);
+                                                    }, [callbackCopy](const QList<QMap<QString, QVariant>>& /*results*/) {
+                                                 if (!QCoreApplication::closingDown() && callbackCopy) {
+                                                     callbackCopy(true);
                                                  }
                                              });
 }
@@ -160,6 +168,11 @@ void LearningRepository::logEvent(const LearningEvent& event)
 
 void LearningRepository::logEventAsync(const LearningEvent& event, std::function<void(bool)> callback)
 {
+    if (QCoreApplication::closingDown()) {
+        if (callback) callback(false);
+        return;
+    }
+
     QString query = R"(
         INSERT INTO learning.learningevent
         (user_id, course_enrollment_id, event_type, entity_type, entity_id, metadata, created_at)
@@ -169,6 +182,7 @@ void LearningRepository::logEventAsync(const LearningEvent& event, std::function
     QJsonDocument doc(event.metadata);
     QString metadataStr = QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
 
+    auto callbackCopy = callback;
     DatabaseManager::instance().executeAsync(query, {
                                                         event.userId,
                                                         event.courseEnrollmentId,
@@ -176,9 +190,9 @@ void LearningRepository::logEventAsync(const LearningEvent& event, std::function
                                                         event.entityType,
                                                         event.entityId,
                                                         metadataStr
-                                                    }, [callback](QSqlQuery& result) {
-                                                 if (callback) {
-                                                     callback(result.lastError().type() == QSqlError::NoError);
+                                                    }, [callbackCopy](const QList<QMap<QString, QVariant>>& /*results*/) {
+                                                 if (!QCoreApplication::closingDown() && callbackCopy) {
+                                                     callbackCopy(true);
                                                  }
                                              });
 }
@@ -186,17 +200,17 @@ void LearningRepository::logEventAsync(const LearningEvent& event, std::function
 int LearningRepository::getCompletedLessonsCount(int studentId, int courseId)
 {
     QString query = R"(
-        SELECT COUNT(*)
+        SELECT COUNT(*) as count
         FROM learning.lessonprogress lp
         JOIN admissions.courseenrollment ce ON lp.course_enrollment_id = ce.id
         JOIN curriculum.lesson l ON lp.lesson_id = l.id
         WHERE ce.student_id = $1 AND l.course = $2 AND lp.status = 'completed'
     )";
 
-    QSqlQuery result = DatabaseManager::instance().executeQuery(query, {studentId, courseId});
+    auto results = DatabaseManager::instance().executeQuery(query, {studentId, courseId});
 
-    if (result.next()) {
-        return result.value(0).toInt();
+    if (!results.isEmpty()) {
+        return results.first()["count"].toInt();
     }
 
     return 0;
@@ -205,17 +219,17 @@ int LearningRepository::getCompletedLessonsCount(int studentId, int courseId)
 int LearningRepository::getTotalTimeSpent(int studentId, int courseId)
 {
     QString query = R"(
-        SELECT COALESCE(SUM(lp.time_spent_seconds), 0)
+        SELECT COALESCE(SUM(lp.time_spent_seconds), 0) as total
         FROM learning.lessonprogress lp
         JOIN admissions.courseenrollment ce ON lp.course_enrollment_id = ce.id
         JOIN curriculum.lesson l ON lp.lesson_id = l.id
         WHERE ce.student_id = $1 AND l.course = $2
     )";
 
-    QSqlQuery result = DatabaseManager::instance().executeQuery(query, {studentId, courseId});
+    auto results = DatabaseManager::instance().executeQuery(query, {studentId, courseId});
 
-    if (result.next()) {
-        return result.value(0).toInt();
+    if (!results.isEmpty()) {
+        return results.first()["total"].toInt();
     }
 
     return 0;
@@ -232,18 +246,18 @@ QVector<LearningEvent> LearningRepository::getRecentEvents(int studentId, int li
         LIMIT $2
     )";
 
-    QSqlQuery result = DatabaseManager::instance().executeQuery(query, {studentId, limit});
+    auto results = DatabaseManager::instance().executeQuery(query, {studentId, limit});
 
-    while (result.next()) {
+    for (const auto& row : results) {
         LearningEvent event;
-        event.eventId = result.value("event_id").toInt();
-        event.userId = result.value("user_id").toInt();
-        event.courseEnrollmentId = result.value("course_enrollment_id").toInt();
-        event.eventType = result.value("event_type").toString();
-        event.entityType = result.value("entity_type").toString();
-        event.entityId = result.value("entity_id").toString();
+        event.eventId = row["event_id"].toInt();
+        event.userId = row["user_id"].toInt();
+        event.courseEnrollmentId = row["course_enrollment_id"].toInt();
+        event.eventType = row["event_type"].toString();
+        event.entityType = row["entity_type"].toString();
+        event.entityId = row["entity_id"].toString();
 
-        QByteArray metadataBytes = result.value("metadata").toByteArray();
+        QByteArray metadataBytes = row["metadata"].toByteArray();
         if (!metadataBytes.isEmpty()) {
             QJsonDocument doc = QJsonDocument::fromJson(metadataBytes);
             if (!doc.isNull()) {
@@ -251,7 +265,7 @@ QVector<LearningEvent> LearningRepository::getRecentEvents(int studentId, int li
             }
         }
 
-        event.createdAt = result.value("created_at").toDateTime();
+        event.createdAt = row["created_at"].toDateTime();
 
         events.append(event);
     }

@@ -2,19 +2,18 @@
 #define DATABASEMANAGER_H
 
 #include <QObject>
-#include <QSqlDatabase>  // Add this
-#include <QSqlQuery>      // Add this
-#include <QSqlError>      // Add this
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QSqlError>
 #include <QMutex>
-#include <QWaitCondition>
 #include <QThreadPool>
 #include <QRunnable>
-#include <QAtomicInt>
 #include <QCache>
-#include <QJsonObject>
 #include <QElapsedTimer>
-#include <QTimer>         // Add this
+#include <QTimer>
+#include <QAtomicInt>
 #include <functional>
+#include <QMap>
 
 struct ConnectionConfig {
     QString host;
@@ -24,13 +23,13 @@ struct ConnectionConfig {
     int port = 5432;
     QString sslMode = "require";
     int connectionTimeout = 30;
-    int maxConnections = 10;
+    int maxConnections = 1;
+    QString connectOptions;
 };
 
 class DatabaseTask : public QRunnable {
 public:
-    using Callback = std::function<void(QSqlQuery&)>;
-
+    using Callback = std::function<void(const QList<QMap<QString, QVariant>>&)>;
     DatabaseTask(const QString& query, const QVariantList& params, Callback callback);
     void run() override;
 
@@ -49,24 +48,15 @@ public:
 
     bool initialize(const ConnectionConfig& config);
     void shutdown();
+    bool isShuttingDown() const;
 
-    // Synchronous queries
-    QSqlQuery executeQuery(const QString& query, const QVariantList& params = {});
-    QSqlQuery executeTransaction(const std::function<bool(QSqlDatabase&)>& operations);
-
-    // Asynchronous queries
+    QList<QMap<QString, QVariant>> executeQuery(const QString& query, const QVariantList& params = {});
     void executeAsync(const QString& query, const QVariantList& params,
-                      std::function<void(QSqlQuery&)> callback = nullptr);
+                      std::function<void(const QList<QMap<QString, QVariant>>&)> callback = nullptr);
 
-    // Connection pool management
-    QSqlDatabase getConnection();
-    void releaseConnection(const QSqlDatabase& db);
-
-    // Health check
     bool isConnected() const;
     QString lastError() const;
 
-    // Query caching
     void setCacheEnabled(bool enabled);
     void clearCache();
 
@@ -80,21 +70,21 @@ private:
     DatabaseManager(const DatabaseManager&) = delete;
     DatabaseManager& operator=(const DatabaseManager&) = delete;
 
-    bool createConnectionPool();
-    QString buildConnectionString(const ConnectionConfig& config) const;
-    QSqlQuery executeWithRetry(const QString& query, const QVariantList& params, int retries = 3);
+    QSqlDatabase getOrCreateConnection();
+    void closeAllConnections();
 
-    QMutex m_mutex;
-    QWaitCondition m_condition;
-    QSqlDatabase m_primaryDb;
-    QList<QSqlDatabase> m_connectionPool;
-    QAtomicInt m_availableConnections;
+    mutable QMutex m_mutex;
     ConnectionConfig m_config;
-    QCache<QString, QSqlQuery> m_queryCache;
+    QCache<QString, QList<QMap<QString, QVariant>>> m_queryCache;
     bool m_cacheEnabled = true;
     bool m_initialized = false;
-    QString m_lastError;
+    QAtomicInt m_shuttingDown{0};   // 0 = running, 1 = shutting down
+    mutable QString m_lastError;
     QTimer* m_healthTimer = nullptr;
+
+    // Track connection names per thread so we can close them cleanly
+    QMutex m_connMutex;
+    QList<QString> m_connectionNames;
 };
 
 #endif // DATABASEMANAGER_H

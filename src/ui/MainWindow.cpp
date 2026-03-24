@@ -22,20 +22,21 @@
 #include <QStyleFactory>
 #include <QDateTime>
 #include <QDebug>
-#include <QFile>           // ADD THIS
-#include <QCloseEvent>     // ADD THIS
-#include <QKeyEvent>       // ADD THIS
-#include <QLatin1String>   // ADD THIS
-#include <QIcon>           // ADD THIS
-#include <QTimer>          // ADD THIS
-#include <QLabel>          // ADD THIS
-#include <QLineEdit>       // ADD THIS
-#include <QPushButton>     // ADD THIS
-#include <QProgressBar>    // ADD THIS
-#include <QSplitter>       // ADD THIS
-#include <QStackedWidget>  // ADD THIS
-#include <QAction>         // ADD THIS
-#include <QMenu>           // ADD THIS
+#include <QFile>
+#include <QCloseEvent>
+#include <QKeyEvent>
+#include <QLatin1String>
+#include <QIcon>
+#include <QTimer>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QProgressBar>
+#include <QSplitter>
+#include <QStackedWidget>
+#include <QAction>
+#include <QMenu>
+#include <QPointer>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -51,49 +52,45 @@ MainWindow::MainWindow(QWidget *parent)
     setupKeyboardShortcuts();
     loadSettings();
 
-    // Connect database signals
+    // Database signals
     connect(&DatabaseManager::instance(), &DatabaseManager::connectionError,
             this, &MainWindow::onDatabaseError);
     connect(&DatabaseManager::instance(), &DatabaseManager::connectionStatusChanged,
-            [this](bool connected) {
-                statusBar()->showMessage(connected ? "Connected to database" : "Database disconnected", 3000);
+            this, [this](bool connected) {
+                statusBar()->showMessage(
+                    connected ? "Connected to database" : "Database disconnected", 3000);
             });
 
-    // Connect UI signals
+    // UI signals
     connect(m_courseTree, &CourseTreeWidget::lessonSelected,
             this, &MainWindow::onLessonSelected);
     connect(m_courseTree, &CourseTreeWidget::bookmarkToggled,
             this, &MainWindow::onBookmarkToggled);
 
-    connect(m_backButton, &QPushButton::clicked,
-            this, &MainWindow::onBackClicked);
-    connect(m_nextButton, &QPushButton::clicked,
-            this, &MainWindow::onNextClicked);
-    connect(m_completeButton, &QPushButton::clicked,
-            this, &MainWindow::onCompleteClicked);
+    connect(m_backButton,     &QPushButton::clicked, this, &MainWindow::onBackClicked);
+    connect(m_nextButton,     &QPushButton::clicked, this, &MainWindow::onNextClicked);
+    connect(m_completeButton, &QPushButton::clicked, this, &MainWindow::onCompleteClicked);
 
     connect(m_searchBox, &QLineEdit::textChanged,
             this, &MainWindow::onSearchTextChanged);
 
-    // Connect progress tracker
+    // Progress tracker signals
     connect(m_progressTracker.get(), &ProgressTracker::progressUpdated,
             this, &MainWindow::onProgressUpdated);
     connect(m_progressTracker.get(), &ProgressTracker::milestoneReached,
             this, &MainWindow::onMilestoneReached);
 
-    // Auto-save timer
-    connect(m_autoSaveTimer, &QTimer::timeout,
-            this, &MainWindow::autoSave);
+    // Auto-save
+    connect(m_autoSaveTimer, &QTimer::timeout, this, &MainWindow::autoSave);
     m_autoSaveTimer->start(AUTO_SAVE_INTERVAL);
 
-    // Load initial data for demo student
+    // Load initial data
     loadStudentData(1);
 
     // Apply stylesheet
     QFile styleFile(":/styles/dark-theme.qss");
     if (styleFile.open(QFile::ReadOnly)) {
-        QString styleSheet = QLatin1String(styleFile.readAll());
-        qApp->setStyleSheet(styleSheet);
+        qApp->setStyleSheet(QLatin1String(styleFile.readAll()));
     }
 
     setMinimumSize(1024, 768);
@@ -102,15 +99,18 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // m_isClosing is already true if closeEvent fired, but set it here too
+    // in case the destructor is called directly (e.g. stack unwind in tests)
+    m_isClosing = true;
     saveSettings();
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::setupUI()
 {
     setWindowTitle("DARHO Digital Learning Platform");
     setWindowIcon(QIcon(":/icons/logo.svg"));
 
-    // Create central widget
     QWidget* centralWidget = new QWidget(this);
     setCentralWidget(centralWidget);
 
@@ -118,7 +118,7 @@ void MainWindow::setupUI()
     mainLayout->setContentsMargins(5, 5, 5, 5);
     mainLayout->setSpacing(5);
 
-    // Create top toolbar area
+    // Top bar
     QHBoxLayout* topLayout = new QHBoxLayout();
 
     m_searchBox = new QLineEdit(this);
@@ -133,10 +133,10 @@ void MainWindow::setupUI()
 
     mainLayout->addLayout(topLayout);
 
-    // Create main splitter
+    // Main splitter
     m_mainSplitter = new QSplitter(Qt::Horizontal, this);
 
-    // Left panel - Course tree
+    // Left panel
     QWidget* leftPanel = new QWidget(this);
     QVBoxLayout* leftLayout = new QVBoxLayout(leftPanel);
     leftLayout->setContentsMargins(0, 0, 0, 0);
@@ -151,7 +151,7 @@ void MainWindow::setupUI()
 
     m_mainSplitter->addWidget(leftPanel);
 
-    // Center panel - Stacked widget
+    // Center stack
     m_centerStack = new QStackedWidget(this);
 
     // Welcome widget
@@ -175,13 +175,11 @@ void MainWindow::setupUI()
     m_centerStack->addWidget(m_lessonViewer);
 
     m_mainSplitter->addWidget(m_centerStack);
-
-    // Set splitter proportions
     m_mainSplitter->setSizes({300, 700});
 
     mainLayout->addWidget(m_mainSplitter, 1);
 
-    // Bottom navigation bar
+    // Bottom bar
     QWidget* bottomBar = new QWidget(this);
     QHBoxLayout* bottomLayout = new QHBoxLayout(bottomBar);
     bottomLayout->setContentsMargins(5, 5, 5, 5);
@@ -200,8 +198,7 @@ void MainWindow::setupUI()
     m_completeButton->setStyleSheet(
         "QPushButton { background-color: #27ae60; }"
         "QPushButton:hover { background-color: #2ecc71; }"
-        "QPushButton:disabled { background-color: #7f8c8d; }"
-        );
+        "QPushButton:disabled { background-color: #7f8c8d; }");
 
     m_progressBar = new QProgressBar(this);
     m_progressBar->setRange(0, 100);
@@ -222,11 +219,12 @@ void MainWindow::setupUI()
     mainLayout->addWidget(bottomBar);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::createMenuBar()
 {
     QMenuBar* menuBar = new QMenuBar(this);
 
-    // File menu
+    // File
     QMenu* fileMenu = menuBar->addMenu("&File");
 
     QAction* refreshAction = fileMenu->addAction(QIcon(":/icons/refresh.svg"), "&Refresh");
@@ -239,14 +237,14 @@ void MainWindow::createMenuBar()
     exitAction->setShortcut(QKeySequence::Quit);
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
 
-    // View menu
+    // View
     QMenu* viewMenu = menuBar->addMenu("&View");
 
     QAction* toggleTreeAction = viewMenu->addAction("Toggle Course Tree");
     toggleTreeAction->setCheckable(true);
     toggleTreeAction->setChecked(true);
     toggleTreeAction->setShortcut(QKeySequence("Ctrl+T"));
-    connect(toggleTreeAction, &QAction::toggled, [this](bool checked) {
+    connect(toggleTreeAction, &QAction::toggled, this, [this](bool checked) {
         m_mainSplitter->widget(0)->setVisible(checked);
     });
 
@@ -255,66 +253,61 @@ void MainWindow::createMenuBar()
     QAction* fullscreenAction = viewMenu->addAction("Fullscreen");
     fullscreenAction->setShortcut(QKeySequence::FullScreen);
     fullscreenAction->setCheckable(true);
-    connect(fullscreenAction, &QAction::toggled, [this](bool checked) {
-        if (checked) {
-            showFullScreen();
-        } else {
-            showMaximized();
-        }
+    connect(fullscreenAction, &QAction::toggled, this, [this](bool checked) {
+        checked ? showFullScreen() : showMaximized();
     });
 
-    // Progress menu
+    // Progress
     QMenu* progressMenu = menuBar->addMenu("&Progress");
 
     QAction* summaryAction = progressMenu->addAction("View Summary");
-    connect(summaryAction, &QAction::triggered, [this]() {
-        auto studentProgress = ProgressService::instance().getStudentProgress(m_currentStudentId);
-        int streak = ProgressService::instance().getStreakDays(m_currentStudentId);
-
+    connect(summaryAction, &QAction::triggered, this, [this]() {
+        auto sp     = ProgressService::instance().getStudentProgress(m_currentStudentId);
+        int  streak = ProgressService::instance().getStreakDays(m_currentStudentId);
         QMessageBox::information(this, "Progress Summary",
                                  QString("<h3>Learning Progress</h3>"
                                          "<p><b>Overall Progress:</b> %1%</p>"
                                          "<p><b>Completed Lessons:</b> %2/%3</p>"
                                          "<p><b>Total Time Spent:</b> %4 hours</p>"
                                          "<p><b>Current Streak:</b> %5 days</p>")
-                                     .arg(studentProgress.overallProgress, 0, 'f', 1)
-                                     .arg(studentProgress.completedLessons)
-                                     .arg(studentProgress.totalLessons)
-                                     .arg(studentProgress.totalTimeSpentSeconds / 3600)
+                                     .arg(sp.overallProgress, 0, 'f', 1)
+                                     .arg(sp.completedLessons)
+                                     .arg(sp.totalLessons)
+                                     .arg(sp.totalTimeSpentSeconds / 3600)
                                      .arg(streak));
     });
 
     progressMenu->addSeparator();
 
     QAction* syncAction = progressMenu->addAction("Sync Progress");
-    connect(syncAction, &QAction::triggered, [this]() {
+    connect(syncAction, &QAction::triggered, this, [this]() {
         ProgressService::instance().syncProgress(m_currentStudentId);
         statusBar()->showMessage("Progress synced", 2000);
     });
 
-    // Help menu
+    // Help
     QMenu* helpMenu = menuBar->addMenu("&Help");
 
     QAction* aboutAction = helpMenu->addAction("&About");
-    connect(aboutAction, &QAction::triggered, [this]() {
+    connect(aboutAction, &QAction::triggered, this, [this]() {
         QMessageBox::about(this, "About DARHO Learning Platform",
                            "<h2>DARHO Digital Learning Platform</h2>"
                            "<p>Version 1.0.0</p>"
                            "<p>Enterprise-grade learning management system</p>"
-                           "<p>Complete database schema with Admissions, Curriculum, and Learning domains</p>"
                            "<p>&copy; 2024 DARHO. All rights reserved.</p>");
     });
 
     setMenuBar(menuBar);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::createToolBar()
 {
     QToolBar* toolBar = new QToolBar("Main Toolbar", this);
     toolBar->setMovable(false);
     toolBar->setIconSize(QSize(24, 24));
 
-    toolBar->addAction(QIcon(":/icons/home.svg"), "Home", [this]() {
+    toolBar->addAction(QIcon(":/icons/home.svg"), "Home", this, [this]() {
         m_centerStack->setCurrentWidget(m_welcomeWidget);
         m_currentLessonId.clear();
         updateNavigationButtons();
@@ -322,142 +315,139 @@ void MainWindow::createToolBar()
 
     toolBar->addSeparator();
 
-    toolBar->addAction(QIcon(":/icons/bookmark.svg"), "Bookmarks", [this]() {
+    toolBar->addAction(QIcon(":/icons/bookmark.svg"), "Bookmarks", this, [this]() {
         m_courseTree->showBookmarkedOnly(true);
     });
 
-    toolBar->addAction(QIcon(":/icons/progress.svg"), "Progress Chart", [this]() {
+    toolBar->addAction(QIcon(":/icons/progress.svg"), "Progress Chart", this, [this]() {
         auto summary = ProgressService::instance().getActivitySummary(m_currentStudentId, 7);
-
         QString report = "<h3>Weekly Activity</h3><table>";
-        for (auto it = summary.begin(); it != summary.end(); ++it) {
+        for (auto it = summary.cbegin(); it != summary.cend(); ++it)
             report += QString("<tr><td>%1</td><td>%2 activities</td></tr>")
-            .arg(it.key()).arg(it.value());
-        }
+                          .arg(it.key()).arg(it.value());
         report += "</table>";
-
         QMessageBox::information(this, "Activity Report", report);
     });
 
     addToolBar(toolBar);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::createStatusBar()
 {
-    QStatusBar* statusBar = new QStatusBar(this);
+    QStatusBar* sb = new QStatusBar(this);
 
     QLabel* connectionStatus = new QLabel(this);
     connectionStatus->setPixmap(QIcon(":/icons/connected.svg").pixmap(16, 16));
 
+    // Use QPointer so the lambda doesn't dangle if the label is destroyed
+    QPointer<QLabel> safeStatus(connectionStatus);
     connect(&DatabaseManager::instance(), &DatabaseManager::connectionStatusChanged,
-            [connectionStatus](bool connected) {
-                connectionStatus->setPixmap(QIcon(connected ? ":/icons/connected.svg" : ":/icons/disconnected.svg")
-                                                .pixmap(16, 16));
-                connectionStatus->setToolTip(connected ? "Connected to database" : "Disconnected");
+            this, [safeStatus](bool connected) {
+                if (!safeStatus) return;
+                safeStatus->setPixmap(
+                    QIcon(connected ? ":/icons/connected.svg" : ":/icons/disconnected.svg")
+                        .pixmap(16, 16));
+                safeStatus->setToolTip(connected ? "Connected" : "Disconnected");
             });
 
-    statusBar->addPermanentWidget(connectionStatus);
-    statusBar->addPermanentWidget(new QLabel("Student: Demo Learner"), 1);
-
-    setStatusBar(statusBar);
+    sb->addPermanentWidget(connectionStatus);
+    sb->addPermanentWidget(new QLabel("Student: Demo Learner"), 1);
+    setStatusBar(sb);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::loadStudentData(int studentId)
 {
     m_currentStudentId = studentId;
 
-    // Load courses
-    m_courseLoader->loadAll([this](const QVector<Program>& programs) {
-        m_courseTree->setPrograms(programs);
-        m_progressTracker->setTotalLessons(m_courseLoader->getTotalLessons());
+    // *** KEY FIX: capture QPointer, not raw 'this' ***
+    QPointer<MainWindow> self(this);
 
-        // Load existing progress
+    m_courseLoader->loadAll([self](const QVector<Program>& programs) {
+        // If the window was destroyed while the async load was in flight, bail
+        if (!self || self->m_isClosing) return;
+
+        self->m_courseTree->setPrograms(programs);
+        self->m_progressTracker->setTotalLessons(self->m_courseLoader->getTotalLessons());
+
         for (const auto& program : programs) {
             for (const auto& course : program.courses) {
-                auto progress = LearningRepository::instance().getCourseProgress(m_currentStudentId, course.id);
+                auto progress = LearningRepository::instance()
+                .getCourseProgress(self->m_currentStudentId, course.id);
                 for (const auto& prog : progress) {
-                    if (prog.status == "completed") {
-                        m_progressTracker->lessonCompleted(QString::number(prog.lessonId));
-                    }
+                    if (prog.status == "completed")
+                        self->m_progressTracker->lessonCompleted(
+                            QString::number(prog.lessonId));
                 }
             }
         }
 
-        showWelcomeMessage();
+        self->showWelcomeMessage();
     });
 
-    // Update streak
     int streak = ProgressService::instance().getStreakDays(studentId);
     m_streakLabel->setText(QString("🔥 %1 day streak").arg(streak));
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::onLessonSelected(const QString& lessonId)
 {
-    if (lessonId.isEmpty()) return;
+    if (lessonId.isEmpty() || m_isClosing) return;
 
-    // Save current lesson to navigation stack
-    if (!m_currentLessonId.isEmpty()) {
+    if (!m_currentLessonId.isEmpty())
         m_navigationStack->push(m_currentLessonId);
-    }
 
     m_currentLessonId = lessonId;
 
-    // Load lesson content - FIXED LAMBDA CAPTURE
-    m_courseLoader->loadLesson(lessonId, [this, lessonId](const Lesson& lesson) {
+    QPointer<MainWindow> self(this);
+
+    m_courseLoader->loadLesson(lessonId, [self, lessonId](const Lesson& lesson) {
+        if (!self || self->m_isClosing) return;
+
         if (lesson.isValid()) {
-            m_lessonViewer->setLesson(lesson);
-            m_centerStack->setCurrentWidget(m_lessonViewer);
-
-            // Track start time
-            m_progressTracker->lessonStarted(lessonId);
-
-            // Update UI
-            m_currentCourseId = QString::number(lesson.courseId);
-            updateNavigationButtons();
-            m_courseTree->setCurrentLesson(lessonId);
-
-            // Log event
-            ProgressService::instance().trackLessonStart(m_currentStudentId, 1, lesson.id);
+            self->m_lessonViewer->setLesson(lesson);
+            self->m_centerStack->setCurrentWidget(self->m_lessonViewer);
+            self->m_progressTracker->lessonStarted(lessonId);
+            self->m_currentCourseId = QString::number(lesson.courseId);
+            self->updateNavigationButtons();
+            self->m_courseTree->setCurrentLesson(lessonId);
+            ProgressService::instance().trackLessonStart(
+                self->m_currentStudentId, 1, lesson.id);
         }
     });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::onBackClicked()
 {
-    if (m_navigationStack->canGoBack()) {
-        QString previousLesson = m_navigationStack->back();
-        onLessonSelected(previousLesson);
-    }
+    if (m_navigationStack->canGoBack())
+        onLessonSelected(m_navigationStack->back());
 }
 
 void MainWindow::onNextClicked()
 {
     if (m_navigationStack->canGoForward()) {
-        QString nextLesson = m_navigationStack->forward();
-        onLessonSelected(nextLesson);
+        onLessonSelected(m_navigationStack->forward());
     } else {
-        // Try to get next lesson from course
-        QString nextLesson = m_courseLoader->getNextLesson(m_currentLessonId);
-        if (!nextLesson.isEmpty()) {
-            onLessonSelected(nextLesson);
-        }
+        QString next = m_courseLoader->getNextLesson(m_currentLessonId);
+        if (!next.isEmpty())
+            onLessonSelected(next);
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::onCompleteClicked()
 {
     if (m_currentLessonId.isEmpty()) return;
 
     m_progressTracker->lessonCompleted(m_currentLessonId);
 
-    // Track in service
     bool ok;
     int lessonId = m_currentLessonId.toInt(&ok);
-    if (ok) {
+    if (ok)
         ProgressService::instance().trackLessonComplete(m_currentStudentId, lessonId);
-    }
 
-    // Update UI
     float progress = m_progressTracker->getOverallProgress();
     m_progressBar->setValue(static_cast<int>(progress));
     m_progressLabel->setText(QString("%1/%2 lessons completed")
@@ -466,15 +456,17 @@ void MainWindow::onCompleteClicked()
 
     m_courseTree->updateLessonStatus(m_currentLessonId, true);
 
-    // Check for next lesson
-    QString nextLesson = m_courseLoader->getNextLesson(m_currentLessonId);
-    if (!nextLesson.isEmpty()) {
-        QMessageBox::information(this, "Lesson Completed",
-                                 "Great job! Ready for the next lesson?",
-                                 QMessageBox::Yes | QMessageBox::No);
+    QString next = m_courseLoader->getNextLesson(m_currentLessonId);
+    if (!next.isEmpty()) {
+        auto btn = QMessageBox::information(this, "Lesson Completed",
+                                            "Great job! Ready for the next lesson?",
+                                            QMessageBox::Yes | QMessageBox::No);
+        if (btn == QMessageBox::Yes)
+            onLessonSelected(next);
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::updateNavigationButtons()
 {
     m_backButton->setEnabled(m_navigationStack->canGoBack());
@@ -494,17 +486,17 @@ void MainWindow::onProgressUpdated(float progress)
 
 void MainWindow::onMilestoneReached(int percentage)
 {
-    statusBar()->showMessage(QString("🎉 Congratulations! You've reached %1% completion!").arg(percentage), 5000);
-
+    statusBar()->showMessage(
+        QString("🎉 Congratulations! You've reached %1% completion!").arg(percentage), 5000);
     QMessageBox::information(this, "Milestone Reached",
-                             QString("You've reached %1% of your learning journey! Keep up the great work!").arg(percentage));
+                             QString("You've reached %1% of your learning journey! Keep it up!").arg(percentage));
 }
 
 void MainWindow::onDatabaseError(const QString& error)
 {
     statusBar()->showMessage("Database error: " + error, 5000);
-
-    if (error.contains("connection") || error.contains("authentication")) {
+    if (error.contains("connection", Qt::CaseInsensitive) ||
+        error.contains("authentication", Qt::CaseInsensitive)) {
         QMessageBox::warning(this, "Database Connection",
                              "Database connection issue. Some features may be limited.\n\n" + error);
     }
@@ -517,50 +509,40 @@ void MainWindow::onSearchTextChanged(const QString& text)
 
 void MainWindow::onBookmarkToggled(const QString& lessonId, bool bookmarked)
 {
-    bool ok;
-    int id = lessonId.toInt(&ok);
-    if (ok) {
-        QJsonObject metadata;
-        metadata["lessonId"] = id;
-        metadata["bookmarked"] = bookmarked;
-
-        // FIXED: logEvent is private, use public methods instead
-        if (bookmarked) {
-            // You might want to add a bookmark tracking method to ProgressService
-            // For now, just show status message
-            statusBar()->showMessage("Lesson bookmarked", 2000);
-        } else {
-            statusBar()->showMessage("Bookmark removed", 2000);
-        }
-    }
+    statusBar()->showMessage(bookmarked ? "Lesson bookmarked" : "Bookmark removed", 2000);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::autoSave()
 {
-    if (m_currentLessonId.isEmpty()) return;
+    if (m_currentLessonId.isEmpty() || m_isClosing) return;
 
-    // Save current progress
     bool ok;
     int lessonId = m_currentLessonId.toInt(&ok);
     if (ok) {
         int timeSpent = m_progressTracker->getCurrentLessonTimeSpent();
-        int position = m_lessonViewer->getCurrentPosition();
-
-        ProgressService::instance().trackLessonProgress(m_currentStudentId, lessonId, timeSpent, position);
+        int position  = m_lessonViewer->getCurrentPosition();
+        ProgressService::instance().trackLessonProgress(
+            m_currentStudentId, lessonId, timeSpent, position);
     }
 
     statusBar()->showMessage("Progress auto-saved", 2000);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::refreshView()
 {
-    m_courseLoader->loadAll([this](const QVector<Program>& programs) {
-        m_courseTree->setPrograms(programs);
-        m_progressTracker->setTotalLessons(m_courseLoader->getTotalLessons());
-        statusBar()->showMessage("Content refreshed", 2000);
+    QPointer<MainWindow> self(this);
+
+    m_courseLoader->loadAll([self](const QVector<Program>& programs) {
+        if (!self || self->m_isClosing) return;
+        self->m_courseTree->setPrograms(programs);
+        self->m_progressTracker->setTotalLessons(self->m_courseLoader->getTotalLessons());
+        self->statusBar()->showMessage("Content refreshed", 2000);
     });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::showWelcomeMessage()
 {
     statusBar()->showMessage("Ready - Select a lesson to begin", 3000);
@@ -573,47 +555,52 @@ void MainWindow::showError(const QString& title, const QString& message)
 
 void MainWindow::setupKeyboardShortcuts()
 {
-    new QShortcut(QKeySequence("Ctrl+Left"), this, [this]() { onBackClicked(); });
+    new QShortcut(QKeySequence("Ctrl+Left"),  this, [this]() { onBackClicked(); });
     new QShortcut(QKeySequence("Ctrl+Right"), this, [this]() { onNextClicked(); });
     new QShortcut(QKeySequence("Ctrl+Space"), this, [this]() { onCompleteClicked(); });
-    new QShortcut(QKeySequence("Ctrl+F"), this, [this]() { m_searchBox->setFocus(); });
-    new QShortcut(QKeySequence("Ctrl+B"), this, [this]() {
-        if (!m_currentLessonId.isEmpty()) {
+    new QShortcut(QKeySequence("Ctrl+F"),     this, [this]() { m_searchBox->setFocus(); });
+    new QShortcut(QKeySequence("Ctrl+B"),     this, [this]() {
+        if (!m_currentLessonId.isEmpty())
             m_courseTree->toggleBookmark(m_currentLessonId);
-        }
     });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::loadSettings()
 {
     QSettings settings("DARHO", "LearningPlatform");
-
     restoreGeometry(settings.value("geometry").toByteArray());
     restoreState(settings.value("windowState").toByteArray());
-
-    if (settings.contains("splitterSizes")) {
+    if (settings.contains("splitterSizes"))
         m_mainSplitter->restoreState(settings.value("splitterSizes").toByteArray());
-    }
-
     m_userSettings = settings.value("userSettings").toMap();
 }
 
 void MainWindow::saveSettings()
 {
     QSettings settings("DARHO", "LearningPlatform");
-
-    settings.setValue("geometry", saveGeometry());
-    settings.setValue("windowState", saveState());
+    settings.setValue("geometry",      saveGeometry());
+    settings.setValue("windowState",   saveState());
     settings.setValue("splitterSizes", m_mainSplitter->saveState());
-    settings.setValue("userSettings", QVariant(m_userSettings));
+    settings.setValue("userSettings",  QVariant(m_userSettings));
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::closeEvent(QCloseEvent* event)
 {
+    qDebug() << "MainWindow::closeEvent — starting cleanup";
+
+    // Set flag FIRST so any in-flight async callbacks bail immediately
+    m_isClosing = true;
+
+    // Stop auto-save timer before it fires again during cleanup
+    m_autoSaveTimer->stop();
+
     autoSave();
     saveSettings();
     ProgressService::instance().saveLocalProgress();
-    DatabaseManager::instance().shutdown();
+
+    qDebug() << "MainWindow::closeEvent — accepting";
     event->accept();
 }
 

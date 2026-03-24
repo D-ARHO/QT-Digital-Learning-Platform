@@ -11,13 +11,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Sql Network Concurrent Multimedia)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Sql Network Concurrent Multimedia)
+find_package(PostgreSQL REQUIRED)
 
-# For Qt6, also find MultimediaWidgets
 if(${QT_VERSION_MAJOR} EQUAL 6)
     find_package(Qt6 REQUIRED COMPONENTS MultimediaWidgets)
 endif()
 
-# 1. ADD INCLUDE PATHS
 include_directories(
     src
     src/core
@@ -28,29 +27,29 @@ include_directories(
     src/services
     src/ui
     src/widgets
+    ${PostgreSQL_INCLUDE_DIRS}
 )
 
 set(RESOURCES
     resources/assets.qrc
 )
 
-# 2. UPDATE ALL FILE PATHS
 set(PROJECT_SOURCES
     src/main.cpp
 
     # Core
     src/core/DatabaseManager.h      src/core/DatabaseManager.cpp
-    src/core/NavigationStack.h     src/core/NavigationStack.cpp
-    src/core/ProgressTracker.h     src/core/ProgressTracker.cpp
+    src/core/NavigationStack.h      src/core/NavigationStack.cpp
+    src/core/ProgressTracker.h      src/core/ProgressTracker.cpp
 
     # Models
-    src/models/admissions/Intake.h      src/models/admissions/Intake.cpp
-    src/models/admissions/Enrollment.h  src/models/admissions/Enrollment.cpp
-    src/models/curriculum/Program.h     src/models/curriculum/Program.cpp
-    src/models/curriculum/Course.h      src/models/curriculum/Course.cpp
-    src/models/curriculum/Lesson.h      src/models/curriculum/Lesson.cpp
-    src/models/learning/LessonProgress.h src/models/learning/LessonProgress.cpp
-    src/models/learning/LearningEvent.h  src/models/learning/LearningEvent.cpp
+    src/models/admissions/Intake.h          src/models/admissions/Intake.cpp
+    src/models/admissions/Enrollment.h      src/models/admissions/Enrollment.cpp
+    src/models/curriculum/Program.h         src/models/curriculum/Program.cpp
+    src/models/curriculum/Course.h          src/models/curriculum/Course.cpp
+    src/models/curriculum/Lesson.h          src/models/curriculum/Lesson.cpp
+    src/models/learning/LessonProgress.h    src/models/learning/LessonProgress.cpp
+    src/models/learning/LearningEvent.h     src/models/learning/LearningEvent.cpp
 
     # Repositories & Services
     src/repositories/CurriculumRepository.h src/repositories/CurriculumRepository.cpp
@@ -59,11 +58,11 @@ set(PROJECT_SOURCES
     src/services/ProgressService.h          src/services/ProgressService.cpp
 
     # UI & Widgets
-    src/ui/MainWindow.h           src/ui/MainWindow.cpp
-    src/ui/LessonViewer.h         src/ui/LessonViewer.cpp
-    src/ui/CourseTreeWidget.h     src/ui/CourseTreeWidget.cpp
-    src/widgets/ProgressBarDelegate.h src/widgets/ProgressBarDelegate.cpp
-    src/widgets/LessonItemDelegate.h  src/widgets/LessonItemDelegate.cpp
+    src/ui/MainWindow.h                     src/ui/MainWindow.cpp
+    src/ui/LessonViewer.h                   src/ui/LessonViewer.cpp
+    src/ui/CourseTreeWidget.h               src/ui/CourseTreeWidget.cpp
+    src/widgets/ProgressBarDelegate.h       src/widgets/ProgressBarDelegate.cpp
+    src/widgets/LessonItemDelegate.h        src/widgets/LessonItemDelegate.cpp
 )
 
 if(${QT_VERSION_MAJOR} GREATER_EQUAL 6)
@@ -86,7 +85,6 @@ else()
     endif()
 endif()
 
-# Link ALL required Qt libraries - conditional for MultimediaWidgets
 if(${QT_VERSION_MAJOR} EQUAL 6)
     target_link_libraries(Digital-Learning-Platform PRIVATE
         Qt${QT_VERSION_MAJOR}::Widgets
@@ -95,20 +93,21 @@ if(${QT_VERSION_MAJOR} EQUAL 6)
         Qt${QT_VERSION_MAJOR}::Concurrent
         Qt${QT_VERSION_MAJOR}::Multimedia
         Qt6::MultimediaWidgets
+        ${PostgreSQL_LIBRARIES}
     )
 else()
-    # For Qt5, MultimediaWidgets is part of Multimedia
     target_link_libraries(Digital-Learning-Platform PRIVATE
         Qt${QT_VERSION_MAJOR}::Widgets
         Qt${QT_VERSION_MAJOR}::Sql
         Qt${QT_VERSION_MAJOR}::Network
         Qt${QT_VERSION_MAJOR}::Concurrent
         Qt${QT_VERSION_MAJOR}::Multimedia
+        ${PostgreSQL_LIBRARIES}
     )
 endif()
 
 if(${QT_VERSION} VERSION_LESS 6.1.0)
-  set(BUNDLE_ID_OPTION MACOSX_BUNDLE_GUI_IDENTIFIER com.example.Digital-Learning-Platform)
+    set(BUNDLE_ID_OPTION MACOSX_BUNDLE_GUI_IDENTIFIER com.example.Digital-Learning-Platform)
 endif()
 
 set_target_properties(Digital-Learning-Platform PROPERTIES

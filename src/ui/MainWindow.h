@@ -11,6 +11,7 @@
 #include <QStackedWidget>
 #include <QLineEdit>
 #include <QTimer>
+#include <QPointer>
 #include <memory>
 
 class NavigationStack;
@@ -55,38 +56,39 @@ private:
     void updateNavigationButtons();
     void showError(const QString& title, const QString& message);
     void setupKeyboardShortcuts();
-    void loadStudentData(int studentId = 1); // Default demo student
+    void loadStudentData(int studentId = 1);
 
     // UI Components
-    QSplitter* m_mainSplitter;
-    CourseTreeWidget* m_courseTree;
-    QStackedWidget* m_centerStack;
-    LessonViewer* m_lessonViewer;
-    QWidget* m_welcomeWidget;
+    QSplitter*       m_mainSplitter  = nullptr;
+    CourseTreeWidget* m_courseTree   = nullptr;
+    QStackedWidget*  m_centerStack   = nullptr;
+    LessonViewer*    m_lessonViewer  = nullptr;
+    QWidget*         m_welcomeWidget = nullptr;
 
     // Navigation
-    QPushButton* m_backButton;
-    QPushButton* m_nextButton;
-    QPushButton* m_completeButton;
-    QProgressBar* m_progressBar;
-    QLabel* m_progressLabel;
-    QLineEdit* m_searchBox;
-    QLabel* m_streakLabel;
+    QPushButton*  m_backButton     = nullptr;
+    QPushButton*  m_nextButton     = nullptr;
+    QPushButton*  m_completeButton = nullptr;
+    QProgressBar* m_progressBar    = nullptr;
+    QLabel*       m_progressLabel  = nullptr;
+    QLineEdit*    m_searchBox      = nullptr;
+    QLabel*       m_streakLabel    = nullptr;
 
     // Core components
     std::unique_ptr<NavigationStack> m_navigationStack;
     std::unique_ptr<ProgressTracker> m_progressTracker;
-    std::unique_ptr<CourseLoader> m_courseLoader;
+    std::unique_ptr<CourseLoader>    m_courseLoader;
 
     // State
     QString m_currentLessonId;
     QString m_currentCourseId;
-    int m_currentStudentId = 1;
-    QTimer* m_autoSaveTimer;
+    int     m_currentStudentId = 1;
+    bool    m_isClosing        = false;   // guard against callbacks after close
+
+    QTimer* m_autoSaveTimer = nullptr;
     QMap<QString, QVariant> m_userSettings;
 
-    // Constants
-    static constexpr int AUTO_SAVE_INTERVAL = 60000; // 1 minute
+    static constexpr int AUTO_SAVE_INTERVAL = 60000;
 };
 
 #endif // MAINWINDOW_H

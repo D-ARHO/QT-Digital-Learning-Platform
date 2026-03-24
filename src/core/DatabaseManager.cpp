@@ -2,40 +2,55 @@
 #include <QDebug>
 #include <QThread>
 #include <QTimer>
-#include <QSqlDriver>
 #include <QApplication>
+#include <QSqlRecord>
+#include <QSqlDriver>
+#include <QDateTime>
+#include <QCoreApplication>
+#include <QThreadPool>
+#include <QMetaObject>
+
+// ---------------------------------------------------------------------------
+// DatabaseTask
+// ---------------------------------------------------------------------------
 
 DatabaseTask::DatabaseTask(const QString& query, const QVariantList& params, Callback callback)
-    : m_query(query)
-    , m_params(params)
-    , m_callback(callback)
+    : m_query(query), m_params(params), m_callback(callback)
 {
     setAutoDelete(true);
 }
 
 void DatabaseTask::run()
 {
-    QSqlQuery result = DatabaseManager::instance().executeQuery(m_query, m_params);
+    if (QCoreApplication::closingDown() || DatabaseManager::instance().isShuttingDown())
+        return;
 
-    if (m_callback) {
-        QMetaObject::invokeMethod(qApp, [result, this]() {
-            QSqlQuery copy = result;
-            m_callback(copy);
+    QList<QMap<QString, QVariant>> results =
+        DatabaseManager::instance().executeQuery(m_query, m_params);
+
+    if (m_callback && !QCoreApplication::closingDown() && !DatabaseManager::instance().isShuttingDown()) {
+        auto cb = m_callback;
+        QMetaObject::invokeMethod(qApp, [results, cb]() {
+            if (!QCoreApplication::closingDown())
+                cb(results);
         }, Qt::QueuedConnection);
     }
 }
+
+// ---------------------------------------------------------------------------
+// DatabaseManager
+// ---------------------------------------------------------------------------
 
 DatabaseManager::DatabaseManager(QObject* parent)
     : QObject(parent)
     , m_queryCache(100)
 {
-    qRegisterMetaType<QSqlQuery>("QSqlQuery");
 }
 
 DatabaseManager& DatabaseManager::instance()
 {
-    static DatabaseManager instance;
-    return instance;
+    static DatabaseManager inst;
+    return inst;
 }
 
 DatabaseManager::~DatabaseManager()
@@ -43,6 +58,12 @@ DatabaseManager::~DatabaseManager()
     shutdown();
 }
 
+bool DatabaseManager::isShuttingDown() const
+{
+    return m_shuttingDown.loadAcquire() != 0;
+}
+
+// ---------------------------------------------------------------------------
 bool DatabaseManager::initialize(const ConnectionConfig& config)
 {
     QMutexLocker locker(&m_mutex);
@@ -52,8 +73,6 @@ bool DatabaseManager::initialize(const ConnectionConfig& config)
         return true;
     }
 
-    m_config = config;
-
     if (!QSqlDatabase::isDriverAvailable("QPSQL")) {
         m_lastError = "PostgreSQL driver not available";
         qCritical() << m_lastError;
@@ -61,226 +80,310 @@ bool DatabaseManager::initialize(const ConnectionConfig& config)
         return false;
     }
 
-    // Create primary connection
-    m_primaryDb = QSqlDatabase::addDatabase("QPSQL", "primary");
-    m_primaryDb.setHostName(config.host);
-    m_primaryDb.setDatabaseName(config.database);
-    m_primaryDb.setUserName(config.username);
-    m_primaryDb.setPassword(config.password);
-    m_primaryDb.setPort(config.port);
-    m_primaryDb.setConnectOptions(QString("connect_timeout=%1;sslmode=%2")
-                                      .arg(config.connectionTimeout)
-                                      .arg(config.sslMode));
+    m_config = config;
+    m_shuttingDown.storeRelease(0);
 
-    if (!m_primaryDb.open()) {
-        m_lastError = m_primaryDb.lastError().text();
-        qCritical() << "Failed to open primary database:" << m_lastError;
-        emit connectionError(m_lastError);
-        return false;
+    // ---------- test connection ----------
+    const QString testName =
+        "dbmgr_test_" + QString::number(QDateTime::currentMSecsSinceEpoch());
+
+    bool ok = false;
+    {
+        QSqlDatabase testDb = QSqlDatabase::addDatabase("QPSQL", testName);
+        testDb.setHostName(config.host);
+        testDb.setDatabaseName(config.database);
+        testDb.setUserName(config.username);
+        testDb.setPassword(config.password);
+        testDb.setPort(config.port);
+
+        QString opts = QString("connect_timeout=%1;sslmode=%2")
+                           .arg(config.connectionTimeout)
+                           .arg(config.sslMode);
+        if (!config.connectOptions.isEmpty())
+            opts += ";" + config.connectOptions;
+        testDb.setConnectOptions(opts);
+
+        if (testDb.open()) {
+            QSqlQuery q(testDb);
+            q.exec("SELECT 1");
+            testDb.close();
+            ok = true;
+        } else {
+            m_lastError = testDb.lastError().text();
+            qCritical() << "DB test connection failed:" << m_lastError;
+        }
     }
+    QSqlDatabase::removeDatabase(testName);
 
-    if (!createConnectionPool()) {
+    if (!ok) {
+        emit connectionError(m_lastError);
         return false;
     }
 
     m_initialized = true;
     emit connectionStatusChanged(true);
 
-    // Start health check timer
+    // ── Health check timer ───────────────────────────────────────────────
+    // Pings every 4 minutes to keep Neon from suspending (it sleeps after 5).
+    // Uses the main thread's actual named connection, not a phantom "ping" name.
     m_healthTimer = new QTimer(this);
-    connect(m_healthTimer, &QTimer::timeout, [this]() {
-        if (!isConnected()) {
+    connect(m_healthTimer, &QTimer::timeout, this, [this]() {
+        if (!m_initialized || isShuttingDown()) return;
+
+        const QString connName =
+            QString("dbmgr_%1").arg(reinterpret_cast<quintptr>(QThread::currentThreadId()));
+
+        bool alive = false;
+        if (QSqlDatabase::contains(connName)) {
+            QSqlDatabase db = QSqlDatabase::database(connName, false);
+            if (db.isOpen()) {
+                QSqlQuery q(db);
+                alive = q.exec("SELECT 1");
+            }
+        } else {
+            // No connection yet on main thread — create one now
+            QSqlDatabase db = getOrCreateConnection();
+            alive = db.isOpen();
+        }
+
+        // Only notify on state change to avoid spamming the UI
+        if (!alive)
             emit connectionStatusChanged(false);
-            // Attempt reconnect
-            QMetaObject::invokeMethod(this, [this]() {
-                initialize(m_config);
-            }, Qt::QueuedConnection);
+    });
+
+    // Fire once immediately (singleShot, after event loop starts) to warm up
+    // the main thread connection so the first user query isn't cold
+    QTimer::singleShot(100, this, [this]() {
+        if (!m_initialized || isShuttingDown()) return;
+        QSqlDatabase db = getOrCreateConnection();
+        if (db.isOpen()) {
+            QSqlQuery q(db);
+            q.exec("SELECT 1");
+            qDebug() << "Main thread DB connection warmed up";
         }
     });
-    m_healthTimer->start(30000);
+
+    m_healthTimer->start(4 * 60 * 1000); // 4 minutes
 
     qInfo() << "DatabaseManager initialized successfully";
     return true;
 }
 
-bool DatabaseManager::createConnectionPool()
+// ---------------------------------------------------------------------------
+QSqlDatabase DatabaseManager::getOrCreateConnection()
 {
-    for (int i = 0; i < m_config.maxConnections; ++i) {
-        QString connectionName = QString("pool_%1").arg(i);
-        QSqlDatabase db = QSqlDatabase::cloneDatabase(m_primaryDb, connectionName);
+    if (!m_initialized || isShuttingDown())
+        return {};
 
-        if (!db.open()) {
-            qWarning() << "Failed to open pool connection" << i << ":" << db.lastError().text();
-            continue;
-        }
+    const QString connName =
+        QString("dbmgr_%1").arg(reinterpret_cast<quintptr>(QThread::currentThreadId()));
 
-        // Configure for performance
-        QSqlQuery query(db);
-        query.exec("SET statement_timeout = '30s'");
-        query.exec("SET lock_timeout = '10s'");
-        query.exec("SET idle_in_transaction_session_timeout = '10s'");
-
-        m_connectionPool.append(db);
-    }
-
-    m_availableConnections = m_connectionPool.size();
-    qInfo() << "Created connection pool with" << m_connectionPool.size() << "connections";
-
-    return !m_connectionPool.isEmpty();
-}
-
-QSqlDatabase DatabaseManager::getConnection()
-{
-    QMutexLocker locker(&m_mutex);
-
-    while (m_availableConnections == 0) {
-        if (!m_condition.wait(&m_mutex, 5000)) {
-            qWarning() << "Timeout waiting for database connection";
-            return QSqlDatabase();
-        }
-    }
-
-    for (QSqlDatabase& db : m_connectionPool) {
-        if (db.isOpen() && db.isValid()) {
-            m_availableConnections--;
+    if (QSqlDatabase::contains(connName)) {
+        QSqlDatabase db = QSqlDatabase::database(connName, false);
+        if (db.isOpen() && db.isValid())
             return db;
-        }
+        // Stale — remove and recreate
+        QSqlDatabase::removeDatabase(connName);
     }
 
-    return QSqlDatabase();
+    QSqlDatabase db = QSqlDatabase::addDatabase("QPSQL", connName);
+    db.setHostName(m_config.host);
+    db.setDatabaseName(m_config.database);
+    db.setUserName(m_config.username);
+    db.setPassword(m_config.password);
+    db.setPort(m_config.port);
+
+    QString opts = QString("connect_timeout=%1;sslmode=%2")
+                       .arg(m_config.connectionTimeout)
+                       .arg(m_config.sslMode);
+    if (!m_config.connectOptions.isEmpty())
+        opts += ";" + m_config.connectOptions;
+    db.setConnectOptions(opts);
+
+    if (!db.open()) {
+        qCritical() << "Failed to open DB connection for thread:" << db.lastError().text();
+        QSqlDatabase::removeDatabase(connName);
+        return {};
+    }
+
+    // Performance settings
+    {
+        QSqlQuery q(db);
+        q.exec("SET statement_timeout = '30s'");
+        q.exec("SET lock_timeout = '10s'");
+        q.exec("SET idle_in_transaction_session_timeout = '60s'");
+        // Keep-alive settings to prevent Neon from dropping idle connections
+        q.exec("SET tcp_keepalives_idle = 60");
+        q.exec("SET tcp_keepalives_interval = 10");
+        q.exec("SET tcp_keepalives_count = 3");
+    }
+
+    {
+        QMutexLocker lk(&m_connMutex);
+        if (!m_connectionNames.contains(connName))
+            m_connectionNames.append(connName);
+    }
+
+    qDebug() << "Created DB connection" << connName;
+    return db;
 }
 
-void DatabaseManager::releaseConnection(const QSqlDatabase& db)
+// ---------------------------------------------------------------------------
+QList<QMap<QString, QVariant>> DatabaseManager::executeQuery(
+    const QString& query, const QVariantList& params)
 {
-    QMutexLocker locker(&m_mutex);
-    m_availableConnections++;
-    m_condition.wakeOne();
-}
+    if (!m_initialized || isShuttingDown())
+        return {};
 
-QSqlQuery DatabaseManager::executeQuery(const QString& query, const QVariantList& params)
-{
     QElapsedTimer timer;
     timer.start();
 
-    if (m_cacheEnabled && params.isEmpty() && query.toUpper().startsWith("SELECT")) {
-        QString cacheKey = query;
-        if (m_queryCache.contains(cacheKey)) {
-            qDebug() << "Cache hit for query:" << query.left(50);
-            return *m_queryCache.object(cacheKey);
-        }
+    const bool isSelect = query.trimmed().toUpper().startsWith("SELECT");
+    if (m_cacheEnabled && params.isEmpty() && isSelect) {
+        QMutexLocker lk(&m_mutex);
+        if (m_queryCache.contains(query))
+            return *m_queryCache.object(query);
     }
 
-    QSqlDatabase db = getConnection();
-    if (!db.isValid()) {
-        qCritical() << "No valid database connection available";
-        return QSqlQuery();
+    QSqlDatabase db = getOrCreateConnection();
+    if (!db.isValid() || !db.isOpen()) {
+        qCritical() << "No valid DB connection in thread" << QThread::currentThreadId();
+        return {};
     }
 
     QSqlQuery sqlQuery(db);
     sqlQuery.prepare(query);
-
-    for (int i = 0; i < params.size(); ++i) {
+    for (int i = 0; i < params.size(); ++i)
         sqlQuery.bindValue(i, params[i]);
+
+    QList<QMap<QString, QVariant>> results;
+    const bool success = sqlQuery.exec();
+
+    if (success) {
+        QSqlRecord rec = sqlQuery.record();
+        const int cols = rec.count();
+        while (sqlQuery.next()) {
+            QMap<QString, QVariant> row;
+            for (int i = 0; i < cols; ++i)
+                row[rec.fieldName(i)] = sqlQuery.value(i);
+            results.append(row);
+        }
+
+        if (m_cacheEnabled && params.isEmpty() && isSelect) {
+            QMutexLocker lk(&m_mutex);
+            m_queryCache.insert(query, new QList<QMap<QString, QVariant>>(results));
+        }
+    } else {
+        const QString err = sqlQuery.lastError().text();
+        {
+            QMutexLocker lk(&m_mutex);
+            m_lastError = err;
+        }
+        qCritical() << "Query failed:" << query.left(100);
+        qCritical() << "Error:" << err;
+        QMetaObject::invokeMethod(this, [this, err]() {
+            emit connectionError(err);
+        }, Qt::QueuedConnection);
     }
 
-    bool success = sqlQuery.exec();
+    const qint64 elapsed = timer.elapsed();
+    QMetaObject::invokeMethod(this, [this, query, elapsed]() {
+        emit queryExecuted(query.left(50), elapsed);
+    }, Qt::QueuedConnection);
 
-    if (!success) {
-        m_lastError = sqlQuery.lastError().text();
-        qCritical() << "Query failed:" << query.left(100) << "Error:" << m_lastError;
-        emit connectionError(m_lastError);
-    }
-
-    if (success && m_cacheEnabled && params.isEmpty() && query.toUpper().startsWith("SELECT")) {
-        m_queryCache.insert(query, new QSqlQuery(sqlQuery));
-    }
-
-    emit queryExecuted(query.left(50), timer.elapsed());
-
-    releaseConnection(db);
-    return sqlQuery;
+    return results;
 }
 
+// ---------------------------------------------------------------------------
 void DatabaseManager::executeAsync(const QString& query, const QVariantList& params,
-                                   std::function<void(QSqlQuery&)> callback)
+                                   std::function<void(const QList<QMap<QString, QVariant>>&)> callback)
 {
-    DatabaseTask* task = new DatabaseTask(query, params, callback);
+    if (!m_initialized || isShuttingDown())
+        return;
+
+    auto* task = new DatabaseTask(query, params, callback);
     QThreadPool::globalInstance()->start(task);
 }
 
-QSqlQuery DatabaseManager::executeTransaction(const std::function<bool(QSqlDatabase&)>& operations)
-{
-    QSqlDatabase db = getConnection();
-    if (!db.isValid()) {
-        return QSqlQuery();
-    }
-
-    db.transaction();
-
-    if (operations(db)) {
-        db.commit();
-    } else {
-        db.rollback();
-    }
-
-    QSqlQuery result;
-    releaseConnection(db);
-    return result;
-}
-
+// ---------------------------------------------------------------------------
 bool DatabaseManager::isConnected() const
 {
-    if (!m_initialized) return false;
+    if (!m_initialized || isShuttingDown()) return false;
 
-    QSqlQuery query(const_cast<QSqlDatabase&>(m_primaryDb));
-    return query.exec("SELECT 1");
+    const QString connName =
+        QString("dbmgr_%1").arg(reinterpret_cast<quintptr>(QThread::currentThreadId()));
+
+    if (!QSqlDatabase::contains(connName)) return false;
+
+    QSqlDatabase db = QSqlDatabase::database(connName, false);
+    if (!db.isOpen()) return false;
+
+    QSqlQuery q(db);
+    return q.exec("SELECT 1");
 }
 
+// ---------------------------------------------------------------------------
 QString DatabaseManager::lastError() const
 {
+    QMutexLocker lk(&m_mutex);
     return m_lastError;
 }
 
 void DatabaseManager::setCacheEnabled(bool enabled)
 {
+    QMutexLocker lk(&m_mutex);
     m_cacheEnabled = enabled;
-    if (!enabled) {
-        clearCache();
-    }
+    if (!enabled) m_queryCache.clear();
 }
 
 void DatabaseManager::clearCache()
 {
+    QMutexLocker lk(&m_mutex);
     m_queryCache.clear();
 }
 
-void DatabaseManager::shutdown()
+// ---------------------------------------------------------------------------
+void DatabaseManager::closeAllConnections()
 {
-    QMutexLocker locker(&m_mutex);
-
-    if (m_healthTimer) {
-        m_healthTimer->stop();
-        delete m_healthTimer;
-        m_healthTimer = nullptr;
-    }
-
-    QThreadPool::globalInstance()->waitForDone(5000);
-
-    for (QSqlDatabase& db : m_connectionPool) {
-        if (db.isOpen()) {
-            QString name = db.connectionName();
-            db.close();
+    QMutexLocker lk(&m_connMutex);
+    for (const QString& name : qAsConst(m_connectionNames)) {
+        if (QSqlDatabase::contains(name)) {
+            {
+                QSqlDatabase db = QSqlDatabase::database(name, false);
+                if (db.isOpen())
+                    db.close();
+            }
             QSqlDatabase::removeDatabase(name);
         }
     }
-    m_connectionPool.clear();
+    m_connectionNames.clear();
+}
 
-    if (m_primaryDb.isOpen()) {
-        QString name = m_primaryDb.connectionName();
-        m_primaryDb.close();
-        QSqlDatabase::removeDatabase(name);
+// ---------------------------------------------------------------------------
+void DatabaseManager::shutdown()
+{
+    if (m_shuttingDown.testAndSetAcquire(0, 1) == false)
+        return;
+
+    qDebug() << "DatabaseManager shutdown initiated...";
+
+    {
+        QMutexLocker lk(&m_mutex);
+        if (!m_initialized) return;
+
+        if (m_healthTimer) {
+            m_healthTimer->stop();
+            m_healthTimer->deleteLater();
+            m_healthTimer = nullptr;
+        }
+        m_initialized = false;
+        m_queryCache.clear();
     }
 
-    m_initialized = false;
-    qInfo() << "DatabaseManager shut down";
+    qDebug() << "Waiting for thread pool...";
+    QThreadPool::globalInstance()->waitForDone(5000);
+
+    closeAllConnections();
+
+    qInfo() << "DatabaseManager shut down complete";
 }
